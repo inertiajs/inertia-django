@@ -7,14 +7,27 @@ from django.db import models
 from django.db.models.query import QuerySet
 from django.forms.models import model_to_dict as base_model_to_dict
 
+from .live_props import LiveListener
 from .prop_classes import (
     AlwaysProp,
+    CallableProp,
     DeferredProp,
     MergeProp,
     OnceProp,
     OptionalProp,
     ScrollProp,
 )
+
+
+def live(
+    prop: Any,
+    *,
+    on: LiveListener | tuple[LiveListener, ...] | list[LiveListener],
+    throttle: int | None = None,
+) -> CallableProp:
+    wrapped = prop if isinstance(prop, CallableProp) else CallableProp(prop)
+    listeners = (on,) if isinstance(on, LiveListener) else on
+    return wrapped.live(*listeners, throttle=throttle)
 
 
 def model_to_dict(model: models.Model) -> dict[str, Any]:

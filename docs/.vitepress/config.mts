@@ -117,6 +117,7 @@ export default defineConfig({
                 {
                     text: "Advanced",
                     items: [
+                        { text: "Live props", link: "/guide/live-props" },
                         {
                             text: "Scroll management",
                             link: "/guide/scroll-management",

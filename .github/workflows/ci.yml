@@ -25,7 +25,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.0.1
         with:
           python-version: ${{ matrix.python-version }}
-      - run: uv sync --locked --extra ssr
+      - run: uv sync --locked --extra ssr --extra channels
       - run: uv run --locked --with "django${{ matrix.django }}" pytest -v -ra --cov --cov-report=term-missing
   v3-compatibility:
     runs-on: ubuntu-latest
@@ -72,5 +72,5 @@ jobs:
       - uses: astral-sh/setup-uv@v10.0.1
         with:
           python-version: '3.12'
-      - run: uv sync --locked --extra ssr
+      - run: uv sync --locked --extra ssr --extra channels
       - run: uv run mypy .
