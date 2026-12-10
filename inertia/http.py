@@ -1,12 +1,22 @@
 from __future__ import annotations
 
 import logging
+from bisect import bisect_left
 from contextlib import closing
 from functools import wraps
 from http import HTTPStatus
 from inspect import isawaitable
 from json import dumps as json_encode
-from typing import Any, Awaitable, Callable, Generator, ParamSpec, Protocol, overload
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Generator,
+    Iterator,
+    ParamSpec,
+    Protocol,
+    overload,
+)
 
 from asgiref.sync import iscoroutinefunction, sync_to_async
 from django.contrib.messages import get_messages
@@ -120,6 +130,13 @@ class PropsResolver:
         self.request = request
         self.component = component
         self.props = props
+        self.partial = request.is_a_partial_render(component)
+        only = request.partial_keys() if self.partial else None
+        self.partial_only = None if only is None else set(only)
+        self.partial_sorted = sorted(self.partial_only or ())
+        self.partial_except = (
+            set(request.partial_except_keys() or ()) if self.partial else set()
+        )
         self.metadata: dict[str, Any] = {
             "deferredProps": {},
             "mergeProps": [],
@@ -263,24 +280,37 @@ class PropsResolver:
         return (yield value) if callable(value) or isawaitable(value) else value
 
     def _is_partial(self) -> bool:
-        return self.request.is_a_partial_render(self.component)
+        return self.partial
 
     def _excluded_by_partial_request(self, path: str) -> bool:
         if not self._is_partial():
             return False
-        only = self.request.partial_keys()
-        if only is not None and not any(self._paths_overlap(path, key) for key in only):
+        if self.partial_only is None and not self.partial_except:
+            return False
+        if (
+            self.partial_only is not None
+            and path not in self.partial_only
+            and not self._has_selected_descendant(path)
+            and self.partial_only.isdisjoint(self._parent_paths(path))
+        ):
             return True
-        except_keys = self.request.partial_except_keys() or []
-        return any(path == key or path.startswith(f"{key}.") for key in except_keys)
+        return path in self.partial_except or not self.partial_except.isdisjoint(
+            self._parent_paths(path)
+        )
+
+    def _has_selected_descendant(self, path: str) -> bool:
+        prefix = f"{path}."
+        index = bisect_left(self.partial_sorted, prefix)
+        return index < len(self.partial_sorted) and self.partial_sorted[
+            index
+        ].startswith(prefix)
 
     @staticmethod
-    def _paths_overlap(left: str, right: str) -> bool:
-        return (
-            left == right
-            or left.startswith(f"{right}.")
-            or right.startswith(f"{left}.")
-        )
+    def _parent_paths(path: str) -> Iterator[str]:
+        parent, separator, _ = path.rpartition(".")
+        while separator:
+            yield parent
+            parent, separator, _ = parent.rpartition(".")
 
     def _should_skip_loaded_once_prop(self, prop: Any, path: str) -> bool:
         return (
