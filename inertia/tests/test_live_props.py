@@ -138,3 +138,123 @@ def test_channels_authorization_broadcast_and_unsubscribe():
             await socket.wait()
 
     asyncio.run(run())
+
+
+def test_live_configuration_validates_inputs_and_inherits_throttle():
+    with pytest.raises(ValueError, match="type must be"):
+        LiveChannel("orders", "protected")
+    with pytest.raises(ValueError, match="Invalid live channel name"):
+        LiveChannel("orders/1")
+
+    channel = LiveChannel("orders")
+    with pytest.raises(ValueError, match="non-empty event name"):
+        LiveListener(channel, "")
+    listener = LiveListener(channel, "updated")
+    with pytest.raises(ValueError, match="non-negative integer"):
+        live(1, on=listener, throttle=-1)
+
+    prop = live(1, on=listener, throttle=50)
+    extended = prop.live(LiveListener(channel, "deleted"))
+    assert extended.live_metadata["throttle"] == 50
+    assert [entry["events"] for entry in extended.live_metadata["listeners"]] == [
+        ["updated"],
+        ["deleted"],
+    ]
+    assert len(prop.live_metadata["listeners"]) == 1
+
+
+def test_channels_ignores_malformed_messages_and_denies_private_subscriptions():
+    from unittest.mock import AsyncMock
+
+    pytest.importorskip("channels")
+    from channels.layers import InMemoryChannelLayer
+
+    from inertia.channels import LivePropsConsumer
+
+    async def run():
+        consumer = LivePropsConsumer()
+        consumer.channel_layer = InMemoryChannelLayer()
+        consumer.channel_name = await consumer.channel_layer.new_channel()
+        consumer.accept = AsyncMock()
+        await consumer.connect()
+        consumer.accept.assert_awaited_once()
+
+        for message in (
+            {"bytes_data": b"binary"},
+            {"text_data": "malformed JSON"},
+            {"text_data": "[]"},
+            {"text_data": '{"action": "unknown"}'},
+            {"text_data": '{"action": "subscribe", "name": 1, "type": "public"}'},
+            {"text_data": '{"action": "subscribe", "name": "/", "type": "public"}'},
+            {
+                "text_data": '{"action": "subscribe", "name": "orders", "type": "private"}'
+            },
+        ):
+            await consumer.receive(**message)
+        assert consumer.subscriptions == set()
+
+        channel = LiveChannel("orders", "public")
+        await consumer.receive_json(
+            {"action": "subscribe", "name": channel.name, "type": channel.type}
+        )
+        assert consumer.subscriptions == {channel.group_name}
+        assert (
+            consumer.channel_name in consumer.channel_layer.groups[channel.group_name]
+        )
+
+        await consumer.disconnect(1000)
+        assert channel.group_name not in consumer.channel_layer.groups
+
+    asyncio.run(run())
+
+
+@override_settings(CHANNEL_LAYERS={})
+def test_channels_requires_a_layer_and_valid_event():
+    from django.core.exceptions import ImproperlyConfigured
+
+    pytest.importorskip("channels")
+    from inertia.channels import LivePropsConsumer, abroadcast
+
+    async def run():
+        consumer = LivePropsConsumer()
+        consumer.channel_layer = None
+        with pytest.raises(
+            ImproperlyConfigured, match="require a Channels channel layer"
+        ):
+            await consumer.connect()
+        with pytest.raises(
+            ImproperlyConfigured, match="require a Channels channel layer"
+        ):
+            await abroadcast(LiveChannel("orders"), "updated")
+        with pytest.raises(ValueError, match="non-empty string"):
+            await abroadcast(LiveChannel("orders"), "")
+
+    asyncio.run(run())
+
+
+@override_settings(
+    CHANNEL_LAYERS={"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}}
+)
+def test_sync_broadcast_delivers_an_invalidation():
+    pytest.importorskip("channels")
+    from channels.layers import get_channel_layer
+
+    from inertia.channels import broadcast
+
+    channel = LiveChannel("orders")
+    layer = get_channel_layer()
+
+    async def subscribe():
+        name = await layer.new_channel()
+        await layer.group_add(channel.group_name, name)
+        return name
+
+    name = asyncio.run(subscribe())
+    broadcast(channel, "updated")
+
+    async def receive():
+        return await asyncio.wait_for(layer.receive(name), timeout=1)
+
+    event = asyncio.run(receive())
+    assert event["type"] == "inertia.live.event"
+    assert json.loads(event["frame"])["payload"] == {"__inertia": {"event": "updated"}}
