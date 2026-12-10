@@ -33,8 +33,8 @@ INERTIA_REQUEST_ENCRYPT_HISTORY = "_inertia_encrypt_history"
 INERTIA_SESSION_CLEAR_HISTORY = "_inertia_clear_history"
 INERTIA_SESSION_PRESERVE_FRAGMENT = "_inertia_preserve_fragment"
 
-INERTIA_TEMPLATE = "inertia.html"
-INERTIA_SSR_TEMPLATE = "inertia_ssr.html"
+INERTIA_TEMPLATE = "inertia/inertia.html"
+INERTIA_SSR_TEMPLATE = "inertia/inertia_ssr.html"
 SKIP_PROP = object()
 
 

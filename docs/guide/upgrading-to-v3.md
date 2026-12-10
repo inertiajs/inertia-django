@@ -24,7 +24,9 @@ npm install @inertiajs/svelte@^3
 
 ## Update custom first-load templates
 
-The built-in `inertia.html` template already uses the v3 format. If your project overrides that template, replace the legacy `data-page` attribute on the app element with a JSON script followed by the app element:
+The built-in `inertia/inertia.html` template uses the v3 format. If your project overrides the built-in templates, move those overrides to `inertia/inertia.html` and `inertia/inertia_ssr.html` within your template directory.
+
+In a custom first-load template, replace the legacy `data-page` attribute on the app element with a JSON script followed by the app element:
 
 ```django
 {% extends inertia_layout %}
