@@ -404,6 +404,25 @@ class LogoutView(auth_views.LogoutView):
         return response
 ```
 
+### Async views
+
+Use `await arender(...)` from an async view, or return a props dictionary from
+an `async def` view decorated with `@inertia(...)`. Prop callbacks can also be
+async, including shared and deferred props.
+
+```python
+from inertia import arender
+
+async def dashboard(request):
+    user = await request.auser()
+    return await arender(request, "Dashboard", {"username": user.get_username()})
+```
+
+Deploy your Django project under ASGI with async-capable middleware to use
+Django's async request stack. Inertia runs synchronous callbacks, JSON encoding,
+and Django template rendering through thread-sensitive adapters. See the
+[Django async guide](https://docs.djangoproject.com/en/6.1/topics/async/).
+
 ### SSR
 
 The SSR is handled by a separate Node server. Your backend acts like a proxy, receiving requests from the frontend, calling the Node server (SSR server), and returning the rendered HTML to the frontend.
@@ -412,9 +431,7 @@ Look at the [examples section](#examples) to see working examples of SSR with Dj
 
 #### Backend
 
-* Ensure `requests` is installed, so inertia-django can do SSR requests.
-  * `requests` is configured as a dependency if you install the `[ssr]` extra,
-    e.g. `inertia-django[ssr]` in your requirements.
+* Install the `inertia-django[ssr]` extra to include Pydantic's `httpx2` client.
 * Enable SSR via the `INERTIA_SSR_URL` and `INERTIA_SSR_ENABLED` settings.
 
 #### Frontend

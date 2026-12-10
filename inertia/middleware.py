@@ -1,5 +1,6 @@
-from typing import Callable
+from typing import Awaitable, Callable, cast
 
+from asgiref.sync import iscoroutinefunction, markcoroutinefunction
 from django.contrib import messages
 from django.http import HttpRequest, HttpResponse
 from django.middleware.csrf import get_token
@@ -25,11 +26,32 @@ class InertiaMiddleware:
     appropriate response (e.g. 422 JSON) for useHttp validation errors.
     """
 
-    def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
-        self.get_response = get_response
+    sync_capable = True
+    async_capable = True
 
-    def __call__(self, request: HttpRequest) -> HttpResponse:
-        response = self.get_response(request)
+    def __init__(
+        self,
+        get_response: Callable[[HttpRequest], HttpResponse | Awaitable[HttpResponse]],
+    ) -> None:
+        self.get_response = get_response
+        self.async_mode = iscoroutinefunction(get_response)
+        if self.async_mode:
+            markcoroutinefunction(self)
+
+    def __call__(self, request: HttpRequest) -> HttpResponse | Awaitable[HttpResponse]:
+        if self.async_mode:
+            return self.__acall__(request)
+        return self.process_response(
+            request, cast(HttpResponse, self.get_response(request))
+        )
+
+    async def __acall__(self, request: HttpRequest) -> HttpResponse:
+        response = await cast(Awaitable[HttpResponse], self.get_response(request))
+        return self.process_response(request, response)
+
+    def process_response(
+        self, request: HttpRequest, response: HttpResponse
+    ) -> HttpResponse:
         patch_vary_headers(response, ("X-Inertia",))
 
         # Inertia requests bypass Django's normal template rendering and

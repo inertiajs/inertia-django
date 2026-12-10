@@ -12,7 +12,7 @@ from inertia.test import InertiaTestCase, inertia_div, inertia_page
     INERTIA_VERSION="1.0",
 )
 class SSRTestCase(InertiaTestCase):
-    @patch("inertia.http.requests")
+    @patch("inertia.http.httpx2")
     def test_it_returns_ssr_calls(self, mock_request):
         mock_response = Mock()
         mock_response.json.return_value = {
@@ -20,13 +20,15 @@ class SSRTestCase(InertiaTestCase):
             "head": "<title>Head works</title>",
         }
 
-        mock_request.post.return_value = mock_response
+        mock_request.Client.return_value.__enter__.return_value.post.return_value = (
+            mock_response
+        )
 
         response = self.client.get("/props/")
 
-        mock_request.post.assert_called_once_with(
+        mock_request.Client.return_value.__enter__.return_value.post.assert_called_once_with(
             "ssr-url/render",
-            data=json.dumps(
+            content=json.dumps(
                 inertia_page("props", props={"name": "Brandon", "sport": "Hockey"})
             ),
             headers={"Content-Type": "application/json"},
@@ -35,7 +37,7 @@ class SSRTestCase(InertiaTestCase):
         self.assertContains(response, "<div>Body Works</div>")
         self.assertContains(response, "head--<title>Head works</title>--head")
 
-    @patch("inertia.http.requests")
+    @patch("inertia.http.httpx2")
     def test_it_returns_ssr_calls_with_template_data(self, mock_request):
         mock_response = Mock()
         mock_response.json.return_value = {
@@ -43,7 +45,9 @@ class SSRTestCase(InertiaTestCase):
             "head": "<title>Head works</title>",
         }
 
-        mock_request.post.return_value = mock_response
+        mock_request.Client.return_value.__enter__.return_value.post.return_value = (
+            mock_response
+        )
 
         response = self.client.get("/template_data/")
 
@@ -52,24 +56,26 @@ class SSRTestCase(InertiaTestCase):
         self.assertContains(response, "head--<title>Head works</title>--head")
         self.assertContains(response, "Brian, Basketball")
 
-    @patch("inertia.http.requests")
+    @patch("inertia.http.httpx2")
     def test_it_uses_inertia_if_inertia_requests_are_made(self, mock_requests):
         response = self.inertia.get("/props/")
 
-        mock_requests.post.assert_not_called()
+        mock_requests.Client.return_value.__enter__.return_value.post.assert_not_called()
         self.assertJSONResponse(
             response,
             inertia_page("props", props={"name": "Brandon", "sport": "Hockey"}),
         )
 
-    @patch("inertia.http.requests")
+    @patch("inertia.http.httpx2")
     def test_it_fallsback_on_failure(self, mock_requests):
         def uh_oh(*args, **kwargs):
             raise ValueError()  # SSR errors are logged and fall back to client-side rendering
 
         mock_response = Mock()
         mock_response.raise_for_status.side_effect = uh_oh
-        mock_requests.post.return_value = mock_response
+        mock_requests.Client.return_value.__enter__.return_value.post.return_value = (
+            mock_response
+        )
 
         response = self.client.get("/props/")
         self.assertContains(
@@ -77,13 +83,15 @@ class SSRTestCase(InertiaTestCase):
         )
 
     @patch("inertia.http.logger")
-    @patch("inertia.http.requests")
+    @patch("inertia.http.httpx2")
     def test_it_logs_exception_on_ssr_failure(self, mock_requests, mock_logger):
         error = ValueError("SSR rendering failed")
 
         mock_response = Mock()
         mock_response.raise_for_status.side_effect = error
-        mock_requests.post.return_value = mock_response
+        mock_requests.Client.return_value.__enter__.return_value.post.return_value = (
+            mock_response
+        )
 
         self.client.get("/props/")
 

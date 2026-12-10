@@ -1,9 +1,14 @@
+from __future__ import annotations
+
 import logging
+from contextlib import closing
 from functools import wraps
 from http import HTTPStatus
+from inspect import isawaitable
 from json import dumps as json_encode
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable, Generator, ParamSpec, Protocol, overload
 
+from asgiref.sync import iscoroutinefunction, sync_to_async
 from django.contrib.messages import get_messages
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse
@@ -21,11 +26,9 @@ from .prop_classes import (
 from .settings import settings
 
 try:
-    # Must be early-imported so tests can patch it with
-    # a mock module
-    import requests
+    import httpx2
 except ImportError:
-    requests = None  # type: ignore[assignment]
+    httpx2 = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
 
@@ -130,21 +133,61 @@ class PropsResolver:
         }
 
     def resolve(self) -> tuple[dict[str, Any], dict[str, Any]]:
-        resolved = self._resolve_mapping(self.props)
-        return resolved, {key: value for key, value in self.metadata.items() if value}
+        with closing(self._resolve_mapping(self.props)) as traversal:
+            try:
+                prop = next(traversal)
+                while True:
+                    try:
+                        value = prop() if callable(prop) else prop
+                    except Exception as error:
+                        prop = traversal.throw(error)
+                    else:
+                        prop = traversal.send(value)
+            except StopIteration as done:
+                return done.value, self._metadata()
+
+    async def aresolve(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        # The traversal owns filtering, metadata, and deferred error handling.
+        # It yields only values that need to be evaluated.
+        with closing(self._resolve_mapping(self.props)) as traversal:
+            try:
+                prop = next(traversal)
+                while True:
+                    try:
+                        value = await self._evaluate_async(prop)
+                    except Exception as error:
+                        prop = traversal.throw(error)
+                    else:
+                        prop = traversal.send(value)
+            except StopIteration as done:
+                return done.value, self._metadata()
+
+    def _metadata(self) -> dict[str, Any]:
+        return {key: value for key, value in self.metadata.items() if value}
+
+    @staticmethod
+    async def _evaluate_async(prop: Any) -> Any:
+        if callable(prop):
+            if iscoroutinefunction(prop) or iscoroutinefunction(prop.__call__):
+                prop = prop()
+            else:
+                prop = await sync_to_async(prop, thread_sensitive=True)()
+        return await prop if isawaitable(prop) else prop
 
     def _resolve_mapping(
         self, props: dict[str, Any], prefix: str = "", parent_resolved: bool = False
-    ) -> dict[str, Any]:
+    ) -> Generator[Any, Any, dict[str, Any]]:
         resolved: dict[str, Any] = {}
         for key, prop in props.items():
             path = f"{prefix}.{key}" if prefix else key
-            value = self._resolve_prop(prop, path, parent_resolved)
+            value = yield from self._resolve_prop(prop, path, parent_resolved)
             if value is not SKIP_PROP:
                 resolved[key] = value
         return resolved
 
-    def _resolve_prop(self, prop: Any, path: str, parent_resolved: bool = False) -> Any:
+    def _resolve_prop(
+        self, prop: Any, path: str, parent_resolved: bool = False
+    ) -> Generator[Any, Any, Any]:
         if (
             not parent_resolved
             and not isinstance(prop, AlwaysProp)
@@ -155,10 +198,10 @@ class PropsResolver:
         if isinstance(prop, dict):
             if not prop:
                 return {}
-            resolved = self._resolve_mapping(prop, path, parent_resolved)
+            resolved = yield from self._resolve_mapping(prop, path, parent_resolved)
             return resolved if resolved else SKIP_PROP
         if isinstance(prop, list):
-            return self._resolve_list(prop, path, parent_resolved)
+            return (yield from self._resolve_list(prop, path, parent_resolved))
 
         is_cached_once_prop = self._should_skip_loaded_once_prop(prop, path)
         self._collect_metadata(
@@ -176,7 +219,7 @@ class PropsResolver:
             return SKIP_PROP
 
         try:
-            value = prop() if callable(prop) else prop
+            value = (yield prop) if callable(prop) or isawaitable(prop) else prop
         except Exception:
             if isinstance(prop, DeferredProp) and prop.rescue:
                 self.metadata["rescuedProps"].append(path)
@@ -185,35 +228,39 @@ class PropsResolver:
             raise
 
         if isinstance(value, CallableProp):
-            return self._resolve_prop(value, path, parent_resolved=True)
+            return (yield from self._resolve_prop(value, path, parent_resolved=True))
         if isinstance(value, dict):
             if not value:
                 return {}
-            resolved = self._resolve_mapping(value, path, parent_resolved=True)
+            resolved = yield from self._resolve_mapping(
+                value, path, parent_resolved=True
+            )
             return resolved if resolved else SKIP_PROP
         if isinstance(value, list):
-            return self._resolve_list(value, path, parent_resolved=True)
+            return (yield from self._resolve_list(value, path, parent_resolved=True))
         return value
 
     def _resolve_list(
         self, values: list[Any], path: str, parent_resolved: bool
-    ) -> list[Any]:
+    ) -> Generator[Any, Any, list[Any]]:
         resolved: list[Any] = []
         for index, value in enumerate(values):
-            item = self._resolve_list_item(value, path, index, parent_resolved)
+            item = yield from self._resolve_list_item(
+                value, path, index, parent_resolved
+            )
             if item is not SKIP_PROP:
                 resolved.append(item)
         return resolved
 
     def _resolve_list_item(
         self, value: Any, path: str, index: int, parent_resolved: bool
-    ) -> Any:
+    ) -> Generator[Any, Any, Any]:
         item_path = f"{path}.{index}"
         if isinstance(value, dict):
-            return self._resolve_mapping(value, item_path, parent_resolved)
+            return (yield from self._resolve_mapping(value, item_path, parent_resolved))
         if isinstance(value, CallableProp):
-            return self._resolve_prop(value, item_path, parent_resolved)
-        return value() if callable(value) else value
+            return (yield from self._resolve_prop(value, item_path, parent_resolved))
+        return (yield value) if callable(value) or isawaitable(value) else value
 
     def _is_partial(self) -> bool:
         return self.request.is_a_partial_render(self.component)
@@ -304,21 +351,43 @@ class BaseInertiaResponseMixin:
     template_data: dict[str, Any]
 
     def page_data(self) -> dict[str, Any]:
-        clear_history = self.request.session.pop(INERTIA_SESSION_CLEAR_HISTORY, False)
-        if not isinstance(clear_history, bool):
-            raise TypeError(
-                f"Expected bool for clear_history, got {type(clear_history).__name__}"
-            )
-
-        should_preserve_fragment = self.request.session.pop(
-            INERTIA_SESSION_PRESERVE_FRAGMENT, False
+        clear_history = self._history_flag(
+            "clear_history",
+            self.request.session.pop(INERTIA_SESSION_CLEAR_HISTORY, False),
         )
-        if not isinstance(should_preserve_fragment, bool):
-            raise TypeError(
-                f"Expected bool for preserve_fragment, got {type(should_preserve_fragment).__name__}"
-            )
+        preserve_fragment = self._history_flag(
+            "preserve_fragment",
+            self.request.session.pop(INERTIA_SESSION_PRESERVE_FRAGMENT, False),
+        )
+        return self._build_page(clear_history, preserve_fragment, self.resolve_props())
 
-        resolved_props, metadata = self.resolve_props()
+    async def apage_data(self) -> dict[str, Any]:
+        clear_history = self._history_flag(
+            "clear_history",
+            await self.request.session.apop(INERTIA_SESSION_CLEAR_HISTORY, False),
+        )
+        preserve_fragment = self._history_flag(
+            "preserve_fragment",
+            await self.request.session.apop(INERTIA_SESSION_PRESERVE_FRAGMENT, False),
+        )
+        resolved = await self.props_resolver().aresolve()
+        return await sync_to_async(self._build_page, thread_sensitive=True)(
+            clear_history, preserve_fragment, resolved
+        )
+
+    @staticmethod
+    def _history_flag(name: str, value: Any) -> bool:
+        if not isinstance(value, bool):
+            raise TypeError(f"Expected bool for {name}, got {type(value).__name__}")
+        return value
+
+    def _build_page(
+        self,
+        clear_history: bool,
+        should_preserve_fragment: bool,
+        resolved: tuple[dict[str, Any], dict[str, Any]],
+    ) -> dict[str, Any]:
+        resolved_props, metadata = resolved
         _page: dict[str, Any] = {
             "component": self.component,
             "props": resolved_props,
@@ -341,11 +410,14 @@ class BaseInertiaResponseMixin:
         return _page
 
     def resolve_props(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        return self.props_resolver().resolve()
+
+    def props_resolver(self) -> PropsResolver:
         return PropsResolver(
             self.request,
             self.component,
             {**self.request.inertia, **self.props},
-        ).resolve()
+        )
 
     def build_flash(self) -> dict[str, Any]:
         messages = [
@@ -355,8 +427,9 @@ class BaseInertiaResponseMixin:
         return {"messages": messages} if messages else {}
 
     def build_first_load(self, data: Any) -> str:
-        context, template = self.build_first_load_context_and_template(data)
+        return self.render_first_load(*self.build_first_load_context_and_template(data))
 
+    def render_first_load(self, context: dict[str, Any], template: str) -> str:
         try:
             layout = settings.INERTIA_LAYOUT
             if not layout:
@@ -381,23 +454,53 @@ class BaseInertiaResponseMixin:
     ) -> tuple[dict[str, Any], str]:
         if settings.INERTIA_SSR_ENABLED:
             try:
-                response = requests.post(
-                    f"{settings.INERTIA_SSR_URL}/render",
-                    data=data,
-                    headers={"Content-Type": "application/json"},
-                )
-                response.raise_for_status()
-                return {
-                    **response.json(),
-                    **self.template_data,
-                }, INERTIA_SSR_TEMPLATE
+                if httpx2 is None:
+                    raise ImproperlyConfigured(
+                        "Install inertia-django[ssr] to enable SSR"
+                    )
+                with httpx2.Client(follow_redirects=True) as client:
+                    response = client.post(
+                        f"{settings.INERTIA_SSR_URL}/render",
+                        content=data,
+                        headers={"Content-Type": "application/json"},
+                    )
+                    return self.ssr_context(response)
             except Exception:
                 logger.exception("SSR render request failed")
+        return self.client_context(data)
 
-        return {
-            "page": data,
-            **(self.template_data),
-        }, INERTIA_TEMPLATE
+    async def abuild_first_load(self, data: str) -> str:
+        context, template = await self.abuild_first_load_context_and_template(data)
+        return await sync_to_async(self.render_first_load, thread_sensitive=True)(
+            context, template
+        )
+
+    async def abuild_first_load_context_and_template(
+        self, data: str
+    ) -> tuple[dict[str, Any], str]:
+        if settings.INERTIA_SSR_ENABLED:
+            try:
+                if httpx2 is None:
+                    raise ImproperlyConfigured(
+                        "Install inertia-django[ssr] to enable SSR"
+                    )
+                async with httpx2.AsyncClient(follow_redirects=True) as client:
+                    response = await client.post(
+                        f"{settings.INERTIA_SSR_URL}/render",
+                        content=data,
+                        headers={"Content-Type": "application/json"},
+                    )
+                    return self.ssr_context(response)
+            except Exception:
+                logger.exception("SSR render request failed")
+        return self.client_context(data)
+
+    def ssr_context(self, response: httpx2.Response) -> tuple[dict[str, Any], str]:
+        response.raise_for_status()
+        return {**response.json(), **self.template_data}, INERTIA_SSR_TEMPLATE
+
+    def client_context(self, data: str) -> tuple[dict[str, Any], str]:
+        return {"page": data, **self.template_data}, INERTIA_TEMPLATE
 
 
 class InertiaResponse(BaseInertiaResponseMixin, HttpResponse):
@@ -413,31 +516,64 @@ class InertiaResponse(BaseInertiaResponseMixin, HttpResponse):
         *args: Any,
         **kwargs: Any,
     ) -> None:
+        self._set_page(request, component, props, template_data)
+        data = self._encode_page(self.page_data())
+        content = data if self.request.is_inertia() else self.build_first_load(data)
+        self._init_response(content, headers, *args, **kwargs)
+
+    @classmethod
+    async def create_async(
+        cls,
+        request: HttpRequest,
+        component: str,
+        props: dict[str, Any] | None = None,
+        template_data: dict[str, Any] | None = None,
+    ) -> InertiaResponse:
+        response = cls.__new__(cls)
+        response._set_page(request, component, props, template_data)
+        page = await response.apage_data()
+        data = await sync_to_async(response._encode_page, thread_sensitive=True)(page)
+        content = (
+            data
+            if response.request.is_inertia()
+            else await response.abuild_first_load(data)
+        )
+        response._init_response(content, None)
+        return response
+
+    def _set_page(
+        self,
+        request: HttpRequest,
+        component: str,
+        props: dict[str, Any] | None,
+        template_data: dict[str, Any] | None,
+    ) -> None:
         self.request = InertiaRequest(request)
         self.component = component
         self.props = props or {}
         self.template_data = template_data or {}
-        _headers = headers or {}
 
-        data = json_encode(
-            self.page_data(),
-            cls=self.json_encoder or settings.INERTIA_JSON_ENCODER,
-        )
+    def _encode_page(self, page: dict[str, Any]) -> str:
+        data = json_encode(page, cls=self.json_encoder or settings.INERTIA_JSON_ENCODER)
         # Page data is embedded in a JSON script tag for Inertia v3 clients.
-        # Escape the few characters that could terminate or alter that script.
-        data = (
+        return (
             data.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
         )
 
+    def _init_response(
+        self,
+        content: str,
+        headers: dict[str, Any] | None,
+        *args: Any,
+        **kwargs: Any,
+    ) -> None:
+        _headers = headers or {}
         if self.request.is_inertia():
             _headers = {
                 **_headers,
                 "X-Inertia": "true",
                 "Content-Type": "application/json",
             }
-            content = data
-        else:
-            content = self.build_first_load(data)
 
         if args:
             super().__init__(
@@ -461,6 +597,15 @@ def render(
     template_data: dict[str, Any] | None = None,
 ) -> InertiaResponse:
     return InertiaResponse(request, component, props or {}, template_data or {})
+
+
+async def arender(
+    request: HttpRequest,
+    component: str,
+    props: dict[str, Any] | None = None,
+    template_data: dict[str, Any] | None = None,
+) -> InertiaResponse:
+    return await InertiaResponse.create_async(request, component, props, template_data)
 
 
 def location(location: str) -> HttpResponse:
@@ -493,26 +638,53 @@ def preserve_fragment(request: HttpRequest) -> None:
     request.session[INERTIA_SESSION_PRESERVE_FRAGMENT] = True
 
 
-def inertia(
-    component: str,
-) -> Callable[
-    [Callable[..., HttpResponse | InertiaResponse | dict[str, Any]]],
-    Callable[..., HttpResponse],
-]:
-    def decorator(
-        func: Callable[..., HttpResponse | InertiaResponse | dict[str, Any]],
-    ) -> Callable[..., HttpResponse]:
+async def aclear_history(request: HttpRequest) -> None:
+    await request.session.aset(INERTIA_SESSION_CLEAR_HISTORY, True)
+
+
+async def apreserve_fragment(request: HttpRequest) -> None:
+    await request.session.aset(INERTIA_SESSION_PRESERVE_FRAGMENT, True)
+
+
+_P = ParamSpec("_P")
+_ViewResult = HttpResponse | dict[str, Any]
+
+
+class _InertiaDecorator(Protocol):
+    @overload
+    def __call__(
+        self, func: Callable[_P, Awaitable[_ViewResult]]
+    ) -> Callable[_P, Awaitable[HttpResponse]]: ...
+
+    @overload
+    def __call__(
+        self, func: Callable[_P, _ViewResult]
+    ) -> Callable[_P, HttpResponse]: ...
+
+
+def inertia(component: str) -> _InertiaDecorator:
+    def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+        if iscoroutinefunction(func):
+
+            @wraps(func)
+            async def process_async_response(
+                request: HttpRequest, *args: Any, **kwargs: Any
+            ) -> HttpResponse:
+                props = await func(request, *args, **kwargs)
+                if isinstance(props, HttpResponse):
+                    return props
+                return await arender(request, component, props)
+
+            return process_async_response
+
         @wraps(func)
         def process_inertia_response(
             request: HttpRequest, *args: Any, **kwargs: Any
         ) -> HttpResponse:
             props = func(request, *args, **kwargs)
-
-            # if a response is returned, return it
             if isinstance(props, HttpResponse):
                 return props
-
-            return InertiaResponse(request, component, props)
+            return render(request, component, props)
 
         return process_inertia_response
 
