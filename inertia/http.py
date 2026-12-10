@@ -184,6 +184,11 @@ class PropsResolver:
 
     @staticmethod
     async def _evaluate_async(prop: Any) -> Any:
+        if (
+            isinstance(prop, CallableProp)
+            and type(prop).__call__ is CallableProp.__call__
+        ):
+            prop = prop.prop
         if callable(prop):
             if iscoroutinefunction(prop) or iscoroutinefunction(prop.__call__):
                 prop = prop()
@@ -391,20 +396,6 @@ class BaseInertiaResponseMixin:
         )
         return self._build_page(clear_history, preserve_fragment, self.resolve_props())
 
-    async def apage_data(self) -> dict[str, Any]:
-        clear_history = self._history_flag(
-            "clear_history",
-            await self.request.session.apop(INERTIA_SESSION_CLEAR_HISTORY, False),
-        )
-        preserve_fragment = self._history_flag(
-            "preserve_fragment",
-            await self.request.session.apop(INERTIA_SESSION_PRESERVE_FRAGMENT, False),
-        )
-        resolved = await self.props_resolver().aresolve()
-        return await sync_to_async(self._build_page, thread_sensitive=True)(
-            clear_history, preserve_fragment, resolved
-        )
-
     @staticmethod
     def _history_flag(name: str, value: Any) -> bool:
         if not isinstance(value, bool):
@@ -561,8 +552,7 @@ class InertiaResponse(BaseInertiaResponseMixin, HttpResponse):
     ) -> InertiaResponse:
         response = cls.__new__(cls)
         response._set_page(request, component, props, template_data)
-        page = await response.apage_data()
-        data = await sync_to_async(response._encode_page, thread_sensitive=True)(page)
+        data = await response._aencode_page()
         content = (
             data
             if response.request.is_inertia()
@@ -570,6 +560,24 @@ class InertiaResponse(BaseInertiaResponseMixin, HttpResponse):
         )
         response._init_response(content, None)
         return response
+
+    async def _aencode_page(self) -> str:
+        clear_history = self._history_flag(
+            "clear_history",
+            await self.request.session.apop(INERTIA_SESSION_CLEAR_HISTORY, False),
+        )
+        preserve_fragment = self._history_flag(
+            "preserve_fragment",
+            await self.request.session.apop(INERTIA_SESSION_PRESERVE_FRAGMENT, False),
+        )
+        resolved = await self.props_resolver().aresolve()
+
+        def build_and_encode() -> str:
+            return self._encode_page(
+                self._build_page(clear_history, preserve_fragment, resolved)
+            )
+
+        return await sync_to_async(build_and_encode, thread_sensitive=True)()
 
     def _set_page(
         self,
