@@ -156,3 +156,68 @@ In your base html template, add the following:
     {% block inertia %}{% endblock %}
 </body>
 ```
+
+## Async views
+
+`InertiaMiddleware` supports both sync and async views. Keep it in your middleware
+stack and serve your project's ASGI application to use Django's async request
+stack. Django adapts synchronous middleware when it needs to. [Deploying Django with ASGI](https://docs.djangoproject.com/en/6.1/howto/deployment/asgi/)
+
+### Render an Inertia response
+
+Use `await arender()` in an async view. It accepts the same request, component,
+props, and template data arguments as `render()`.
+
+```python
+from inertia import arender
+
+
+async def dashboard(request):
+    user = await request.auser()
+    return await arender(
+        request,
+        "Dashboard",
+        {"username": user.get_username()},
+    )
+```
+
+You can also decorate an async view with `@inertia` and return a props dictionary.
+Returning an `HttpResponse`, such as a Django redirect, passes it through the
+decorator.
+
+```python
+from django.contrib.auth import get_user_model
+
+from inertia import defer, inertia
+
+
+@inertia("Dashboard")
+async def dashboard(request):
+    user = await request.auser()
+
+    async def user_count():
+        return await get_user_model().objects.acount()
+
+    return {
+        "username": user.get_username(),
+        "userCount": defer(user_count),
+    }
+```
+
+Pass async callbacks to props, including shared and deferred props. Inertia
+awaits each callback when its prop is selected. Synchronous prop callbacks and
+Django template rendering run through thread-sensitive adapters. In your view
+and async callbacks, use Django's async APIs for database, authentication, and
+session operations. [Django async support](https://docs.djangoproject.com/en/6.1/topics/async/)
+
+For redirects that preserve the URL fragment, call
+`await apreserve_fragment(request)` before returning the redirect. To clear
+Inertia history from an async view, import `aclear_history` from `inertia.http`
+and call `await aclear_history(request)`.
+
+### Server-side rendering
+
+Install `inertia-django[ssr]` to include `httpx2`. Start your Inertia SSR server,
+then set `INERTIA_SSR_ENABLED = True` and point `INERTIA_SSR_URL` at it. When an
+async view renders an initial HTML page, Inertia awaits the SSR request. If SSR
+fails, Django returns the page for client-side rendering.

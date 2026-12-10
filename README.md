@@ -423,6 +423,9 @@ Django's async request stack. Inertia runs synchronous callbacks, JSON encoding,
 and Django template rendering through thread-sensitive adapters. See the
 [Django async guide](https://docs.djangoproject.com/en/6.1/topics/async/).
 
+For examples of async decorators, deferred props, session helpers, and SSR, see
+the [async setup guide](docs/guide/server-side-setup.md#async-views).
+
 ### SSR
 
 The SSR is handled by a separate Node server. Your backend acts like a proxy, receiving requests from the frontend, calling the Node server (SSR server), and returning the rendered HTML to the frontend.
