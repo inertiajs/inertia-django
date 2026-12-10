@@ -41,7 +41,14 @@ class FirstLoadTestCase(InertiaTestCase):
         self.assertEqual(self.client.get("/empty/").status_code, 200)
 
     def test_template_rendered(self):
-        self.assertTemplateUsed(self.client.get("/empty/"), "inertia.html")
+        self.assertTemplateUsed(self.client.get("/empty/"), "inertia/inertia.html")
+
+    @override_settings(INERTIA_LAYOUT="inertia.html")
+    def test_initial_page_renders_in_layout_named_inertia(self):
+        response = self.client.get("/empty/")
+
+        self.assertContains(response, "<main>")
+        self.assertContains(response, inertia_div("empty"))
 
 
 class SubsequentLoadTestCase(InertiaTestCase):
