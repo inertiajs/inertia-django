@@ -1,3 +1,4 @@
+from json import loads
 from threading import get_ident
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -133,3 +134,18 @@ class AsyncRenderingTests(SimpleTestCase):
             with self.assertLogs("inertia.http", level="ERROR"):
                 response = await self.async_client.get("/html/")
             self.assertContains(response, "async value")
+
+    async def test_async_clear_history_is_consumed_once(self):
+        from django.contrib.sessions.backends.signed_cookies import SessionStore
+        from django.test import RequestFactory
+
+        from inertia.http import aclear_history
+
+        request = RequestFactory().get("/async/", headers={"X-Inertia": "true"})
+        request.session = SessionStore()
+        await aclear_history(request)
+
+        response = await arender(request, "AsyncPage")
+        self.assertTrue(loads(response.content)["clearHistory"])
+        response = await arender(request, "AsyncPage")
+        self.assertFalse(loads(response.content)["clearHistory"])

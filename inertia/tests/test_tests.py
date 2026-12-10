@@ -50,3 +50,21 @@ class ClientWithLastResponseTrackingTestCase(InertiaTestCase):
     def test_delete_updates_last_response(self):
         self.inertia.delete("/redirect/")
         self.assertIsNotNone(self.inertia.last_response)
+
+    def test_json_page_helpers(self):
+        response = self.inertia.get("/v3/deferred-once/")
+        self.assertEqual(self.last_response(), response)
+        self.assertEqual(self.deferred_props(), response.json()["deferredProps"])
+        self.assertEqual(self.once_props(), response.json()["onceProps"])
+
+        response = self.inertia.get("/merge/")
+        self.assertEqual(self.merge_props(), response.json()["mergeProps"])
+
+    def test_client_wrapper_delegates_attributes(self):
+        self.assertIs(self.inertia.cookies, self.inertia.client.cookies)
+
+    def test_expected_page_includes_prepend_metadata(self):
+        from inertia.test import inertia_page
+
+        page = inertia_page("items", prepend_props=["items.data"])
+        self.assertEqual(page["prependProps"], ["items.data"])

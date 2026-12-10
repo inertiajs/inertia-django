@@ -96,3 +96,25 @@ class SSRTestCase(InertiaTestCase):
         self.client.get("/props/")
 
         mock_logger.exception.assert_called_once_with("SSR render request failed")
+
+
+def test_optional_ssr_dependency_falls_back(monkeypatch, caplog):
+    import sys
+    from importlib.util import module_from_spec, spec_from_file_location
+
+    from django.test import RequestFactory, override_settings
+
+    import inertia.http
+
+    monkeypatch.setitem(sys.modules, "httpx2", None)
+    spec = spec_from_file_location("inertia._http_without_ssr", inertia.http.__file__)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    request = RequestFactory().get("/props/")
+    request.session = {}
+    with override_settings(INERTIA_SSR_ENABLED=True):
+        response = module.render(request, "Props", {"name": "Fallback"})
+
+    assert b'"name": "Fallback"' in response.content
+    assert "Install inertia-django[ssr] to enable SSR" in caplog.text
