@@ -1,6 +1,6 @@
 from typing import Awaitable, Callable, cast
 
-from asgiref.sync import iscoroutinefunction, markcoroutinefunction
+from asgiref.sync import iscoroutinefunction, markcoroutinefunction, sync_to_async
 from django.contrib import messages
 from django.http import HttpRequest, HttpResponse
 from django.middleware.csrf import get_token
@@ -47,7 +47,9 @@ class InertiaMiddleware:
 
     async def __acall__(self, request: HttpRequest) -> HttpResponse:
         response = await cast(Awaitable[HttpResponse], self.get_response(request))
-        return self.process_response(request, response)
+        return await sync_to_async(self.process_response, thread_sensitive=True)(
+            request, response
+        )
 
     def process_response(
         self, request: HttpRequest, response: HttpResponse

@@ -1,3 +1,4 @@
+from threading import get_ident
 from unittest.mock import AsyncMock, Mock, patch
 
 from django.http import HttpResponseRedirect
@@ -5,6 +6,8 @@ from django.test import SimpleTestCase, override_settings
 from django.urls import path
 
 from inertia import apreserve_fragment, arender, defer, inertia, share
+from inertia.http import render_to_string
+from inertia.middleware import InertiaMiddleware
 
 
 async def async_prop():
@@ -84,15 +87,42 @@ class AsyncRenderingTests(SimpleTestCase):
 
     @override_settings(INERTIA_SSR_ENABLED=True, INERTIA_SSR_URL="https://ssr.example")
     async def test_async_ssr_and_client_fallback(self):
-        with patch("inertia.http.httpx2") as httpx2:
+        event_loop_thread = get_ident()
+
+        def read_ssr_json():
+            self.assertNotEqual(get_ident(), event_loop_thread)
+            return {"head": "", "body": "<main>SSR result</main>"}
+
+        def render_template(*args, **kwargs):
+            self.assertNotEqual(get_ident(), event_loop_thread)
+            return render_to_string(*args, **kwargs)
+
+        process_response = InertiaMiddleware.process_response
+
+        def process_in_worker(*args, **kwargs):
+            self.assertNotEqual(get_ident(), event_loop_thread)
+            return process_response(*args, **kwargs)
+
+        with (
+            patch("inertia.http.httpx2") as httpx2,
+            patch("inertia.http.render_to_string", side_effect=render_template),
+            patch.object(InertiaMiddleware, "process_response", process_in_worker),
+        ):
             client = httpx2.AsyncClient.return_value.__aenter__.return_value
             ssr = Mock()
-            ssr.json.return_value = {"head": "", "body": "<main>SSR result</main>"}
-            client.post = AsyncMock(return_value=ssr)
+            ssr.json.side_effect = read_ssr_json
+
+            async def post(*args, **kwargs):
+                self.assertEqual(get_ident(), event_loop_thread)
+                return ssr
+
+            client.post = AsyncMock(side_effect=post)
 
             response = await self.async_client.get("/html/")
             self.assertContains(response, "<main>SSR result</main>")
-            httpx2.AsyncClient.assert_called_once_with(follow_redirects=True)
+            httpx2.AsyncClient.assert_called_once_with(
+                follow_redirects=True, timeout=None
+            )
             client.post.assert_awaited_once()
             self.assertEqual(
                 client.post.call_args.args, ("https://ssr.example/render",)

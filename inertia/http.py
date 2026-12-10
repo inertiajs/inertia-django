@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from bisect import bisect_left
-from contextlib import closing
+from contextlib import closing, contextmanager
 from functools import wraps
 from http import HTTPStatus
 from inspect import isawaitable
@@ -15,6 +15,7 @@ from typing import (
     Iterator,
     ParamSpec,
     Protocol,
+    TypedDict,
     overload,
 )
 
@@ -48,7 +49,30 @@ INERTIA_SESSION_PRESERVE_FRAGMENT = "_inertia_preserve_fragment"
 
 INERTIA_TEMPLATE = "inertia.html"
 INERTIA_SSR_TEMPLATE = "inertia_ssr.html"
+SSR_HEADERS = {"Content-Type": "application/json"}
 SKIP_PROP = object()
+
+
+class _SSRClientOptions(TypedDict):
+    follow_redirects: bool
+    timeout: None
+
+
+SSR_CLIENT_OPTIONS: _SSRClientOptions = {"follow_redirects": True, "timeout": None}
+
+
+@contextmanager
+def _log_ssr_failure() -> Iterator[None]:
+    try:
+        yield
+    except Exception:
+        logger.exception("SSR render request failed")
+
+
+def _ssr_url() -> str:
+    if httpx2 is None:
+        raise ImproperlyConfigured("Install inertia-django[ssr] to enable SSR")
+    return f"{settings.INERTIA_SSR_URL}/render"
 
 
 class InertiaRequest(HttpRequest):
@@ -473,47 +497,40 @@ class BaseInertiaResponseMixin:
     def build_first_load_context_and_template(
         self, data: Any
     ) -> tuple[dict[str, Any], str]:
+        response = None
         if settings.INERTIA_SSR_ENABLED:
-            try:
-                if httpx2 is None:
-                    raise ImproperlyConfigured(
-                        "Install inertia-django[ssr] to enable SSR"
-                    )
-                with httpx2.Client(follow_redirects=True) as client:
-                    response = client.post(
-                        f"{settings.INERTIA_SSR_URL}/render",
-                        content=data,
-                        headers={"Content-Type": "application/json"},
-                    )
-                    return self.ssr_context(response)
-            except Exception:
-                logger.exception("SSR render request failed")
-        return self.client_context(data)
+            with _log_ssr_failure():
+                url = _ssr_url()
+                with httpx2.Client(**SSR_CLIENT_OPTIONS) as client:
+                    ssr_response = client.post(url, content=data, headers=SSR_HEADERS)
+                response = ssr_response
+        return self._first_load_context(data, response)
 
     async def abuild_first_load(self, data: str) -> str:
-        context, template = await self.abuild_first_load_context_and_template(data)
-        return await sync_to_async(self.render_first_load, thread_sensitive=True)(
-            context, template
-        )
-
-    async def abuild_first_load_context_and_template(
-        self, data: str
-    ) -> tuple[dict[str, Any], str]:
+        response = None
         if settings.INERTIA_SSR_ENABLED:
-            try:
-                if httpx2 is None:
-                    raise ImproperlyConfigured(
-                        "Install inertia-django[ssr] to enable SSR"
+            with _log_ssr_failure():
+                url = _ssr_url()
+                async with httpx2.AsyncClient(**SSR_CLIENT_OPTIONS) as client:
+                    ssr_response = await client.post(
+                        url, content=data, headers=SSR_HEADERS
                     )
-                async with httpx2.AsyncClient(follow_redirects=True) as client:
-                    response = await client.post(
-                        f"{settings.INERTIA_SSR_URL}/render",
-                        content=data,
-                        headers={"Content-Type": "application/json"},
-                    )
-                    return self.ssr_context(response)
-            except Exception:
-                logger.exception("SSR render request failed")
+                response = ssr_response
+        return await sync_to_async(
+            self._render_first_load_response, thread_sensitive=True
+        )(data, response)
+
+    def _render_first_load_response(
+        self, data: str, response: httpx2.Response | None
+    ) -> str:
+        return self.render_first_load(*self._first_load_context(data, response))
+
+    def _first_load_context(
+        self, data: str, response: httpx2.Response | None
+    ) -> tuple[dict[str, Any], str]:
+        if response is not None:
+            with _log_ssr_failure():
+                return self.ssr_context(response)
         return self.client_context(data)
 
     def ssr_context(self, response: httpx2.Response) -> tuple[dict[str, Any], str]:

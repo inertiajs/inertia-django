@@ -159,6 +159,7 @@ In your base html template, add the following:
 
 ## Async views
 
+`render()` and `@inertia` continue to work in existing synchronous views.
 `InertiaMiddleware` supports both sync and async views. Keep it in your middleware
 stack and serve your project's ASGI application to use Django's async request
 stack. Django adapts synchronous middleware when it needs to. [Deploying Django with ASGI](https://docs.djangoproject.com/en/6.1/howto/deployment/asgi/)
@@ -217,7 +218,9 @@ and call `await aclear_history(request)`.
 
 ### Server-side rendering
 
-Install `inertia-django[ssr]` to include `httpx2`. Start your Inertia SSR server,
-then set `INERTIA_SSR_ENABLED = True` and point `INERTIA_SSR_URL` at it. When an
-async view renders an initial HTML page, Inertia awaits the SSR request. If SSR
-fails, Django returns the page for client-side rendering.
+Install `inertia-django[ssr]` to include `httpx2`. If you previously installed
+`requests` manually for SSR, install the SSR extra when upgrading. Start your
+Inertia SSR server, then set `INERTIA_SSR_ENABLED = True` and point
+`INERTIA_SSR_URL` at it. When an async view renders an initial HTML page,
+Inertia awaits the SSR request. If SSR fails, Django returns the page for
+client-side rendering.
