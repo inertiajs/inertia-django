@@ -180,6 +180,7 @@ class PropsResolver:
         except Exception:
             if isinstance(prop, DeferredProp) and prop.rescue:
                 self.metadata["rescuedProps"].append(path)
+                self.metadata["liveProps"].pop(path, None)
                 return SKIP_PROP
             raise
 

@@ -45,6 +45,33 @@ def test_live_metadata_survives_deferred_and_optional_props():
     loader.assert_called_once()
 
 
+def test_rescued_partial_reload_omits_only_the_failed_props_live_listeners():
+    listener = LiveListener(LiveChannel("orders.1"), "order.updated")
+    loader = Mock(side_effect=RuntimeError("unavailable"))
+    props = {
+        "order": defer(loader, rescue=True).live(listener),
+        "count": live(1, on=listener),
+    }
+    factory = RequestFactory()
+    initial = factory.get("/orders/1", HTTP_X_INERTIA="true")
+    initial.session = {}
+    page = json.loads(render(initial, "Orders/Show", props).content)
+    assert set(page["liveProps"]) == {"order", "count"}
+    loader.assert_not_called()
+
+    request = factory.get(
+        "/orders/1",
+        HTTP_X_INERTIA="true",
+        HTTP_X_INERTIA_PARTIAL_COMPONENT="Orders/Show",
+        HTTP_X_INERTIA_PARTIAL_DATA="order,count",
+    )
+    request.session = {}
+    partial = json.loads(render(request, "Orders/Show", props).content)
+    assert partial["props"] == {"count": 1}
+    assert partial["rescuedProps"] == ["order"]
+    assert partial["liveProps"] == {"count": page["liveProps"]["count"]}
+
+
 def test_live_prop_configuration_preserves_original_and_rejects_merge():
     listener = LiveListener(LiveChannel("orders", "public"), "order.updated")
     prop = defer(lambda: [])
