@@ -30,6 +30,7 @@ Repository = "https://github.com/inertiajs/inertia-django"
 [project.optional-dependencies]
 # Requests is requires for server-side rendering.
 ssr = ["requests>=2"]
+channels = ["channels>=4.2"]
 
 [dependency-groups]
 dev = [

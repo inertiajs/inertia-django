@@ -125,6 +125,7 @@ class PropsResolver:
             "matchPropsOn": [],
             "scrollProps": {},
             "onceProps": {},
+            "liveProps": {},
             "rescuedProps": [],
         }
 
@@ -179,6 +180,7 @@ class PropsResolver:
         except Exception:
             if isinstance(prop, DeferredProp) and prop.rescue:
                 self.metadata["rescuedProps"].append(path)
+                self.metadata["liveProps"].pop(path, None)
                 return SKIP_PROP
             raise
 
@@ -248,6 +250,8 @@ class PropsResolver:
     ) -> None:
         if not isinstance(prop, CallableProp):
             return
+        if prop.live_metadata is not None:
+            self.metadata["liveProps"][path] = prop.live_metadata
         if (
             include_deferred
             and (
@@ -259,6 +263,8 @@ class PropsResolver:
         ):
             self.metadata["deferredProps"].setdefault(prop.group, []).append(path)
         if isinstance(prop, MergeableProp) and prop.should_merge():
+            if path in self.metadata["liveProps"]:
+                raise ValueError("Live props cannot merge")
             self._collect_merge_metadata(prop, path)
         if prop.should_resolve_once():
             self.metadata["onceProps"][prop.once_key(path)] = {

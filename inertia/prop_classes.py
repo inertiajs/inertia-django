@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from copy import copy
 from datetime import datetime, timedelta, timezone
-from typing import Any, cast
+from typing import Any, TypeVar, cast
+
+from .live_props import LiveListener, LivePropMetadata, live_metadata
 
 
 class _Unset:
@@ -11,10 +14,13 @@ class _Unset:
 
 _UNSET = _Unset()
 MergeConfiguration = bool | str | list[str]
+_CallablePropT = TypeVar("_CallablePropT", bound="CallableProp")
 
 
 class CallableProp:
     """A lazily-resolved prop plus the protocol options it carries."""
+
+    live_metadata: LivePropMetadata | None = None
 
     def __init__(
         self,
@@ -33,6 +39,15 @@ class CallableProp:
 
     def __call__(self) -> Any:
         return self.prop() if callable(self.prop) else self.prop
+
+    def live(
+        self: _CallablePropT, *listeners: LiveListener, throttle: int | None = None
+    ) -> _CallablePropT:
+        if isinstance(self, MergeableProp) and self.should_merge():
+            raise ValueError("Live props cannot merge")
+        prop = copy(self)
+        prop.live_metadata = live_metadata(listeners, throttle, self.live_metadata)
+        return prop
 
     def should_resolve_once(self) -> bool:
         return self._once

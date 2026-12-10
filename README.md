@@ -199,6 +199,13 @@ return {
 }
 ```
 
+### Live Props
+
+Live props refresh through partial reloads when Django Channels broadcasts an
+event. Install `inertia-django[channels]` and use Inertia.js v3.11 or later.
+See the [Live Props guide](docs/guide/live-props.md) for ASGI routing,
+subscription authorization, and browser setup.
+
 ### Deferred Props
 
 As of version 2.0, Inertia supports the ability to defer the fetching of props until after the page has been initially rendered. Essentially this is similar to the concept of `Optional props` however Inertia provides convenient frontend components to automatically fetch the deferred props after the page has initially loaded, instead of requiring the user to initiate a reload. For more info, see [Deferred props](https://inertiajs.com/deferred-props) in the Inertia documentation.
