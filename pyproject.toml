@@ -46,6 +46,7 @@ dev = [
 [tool.uv.build-backend]
 module-name = "inertia"
 module-root = ""
+wheel-exclude = ["inertia/tests/**"]
 
 [tool.ruff.lint]
 select = [
